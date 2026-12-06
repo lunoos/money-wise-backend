@@ -284,7 +284,9 @@ router.put("/config", requireAdmin, async (req, res) => {
 
 router.get("/expenses", async (_req, res) => {
   try {
-    const expenses = await Expense.find().sort({ date: -1, createdAt: -1 });
+    // Oldest-first (insertion order), exactly what the API returned before roles were added:
+    // the existing frontend takes the LAST 15 entries as "recent".
+    const expenses = await Expense.find().sort({ createdAt: 1, _id: 1 });
     return res.status(200).json(expenses);
   } catch (err) {
     console.error("Expenses fetch error:", err);
