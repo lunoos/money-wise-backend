@@ -21,7 +21,7 @@ Also: `PUT /api/expenses/:id` (author or admin), `GET /api/auth/me`.
 Back up the database first (Atlas snapshot or `mongodump`). Scripts read `MONGODB_URI` from `.env`.
 
 ```bash
-node scripts/set-admin.js Mahendar                       # promote an existing user to admin
+
 node scripts/migrate-legacy-expenses.js Mahendar         # DRY RUN: counts only
 node scripts/migrate-legacy-expenses.js Mahendar --apply # attribute old expenses to Mahendar
 ```
