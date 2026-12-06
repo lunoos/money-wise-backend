@@ -1,8 +1,10 @@
 import { Router } from "express";
 import bcrypt from "bcrypt";
+import mongoose from "mongoose";
 import Expense from "../models/expense.model.js";
 import User from "../models/user.model.js";
 import Config from "../models/config.model.js";
+import { ensureAuthenticated, requireAdmin, buildUserResponse } from "../middleware/auth.js";
 
 const router = Router();
 
@@ -15,13 +17,6 @@ const CLEAR_COOKIE_OPTIONS = {
   sameSite: isProduction ? "none" : "lax",
   secure: isProduction,
 };
-
-const buildUserResponse = (user) => ({
-  id: user._id,
-  name: user.name,
-  relation: user.relation,
-  isAdmin: Boolean(user.isAdmin),
-});
 
 const startUserSession = (req, user) =>
   new Promise((resolve, reject) => {
@@ -45,44 +40,6 @@ const startUserSession = (req, user) =>
     });
   });
 
-const ensureAuthenticated = (req, res, next) => {
-  if (!req.session?.userId) {
-    return res.status(401).json({ message: "Authentication required." });
-  }
-
-  next();
-};
-
-router.post("/auth/register", async (req, res) => {
-  try {
-    const { name, password, relation } = req.body;
-
-    if (!name?.trim() || !password || !relation?.trim()) {
-      return res.status(400).json({ message: "All fields are required." });
-    }
-
-    const normalizedName = name.trim();
-    const normalizedRelation = relation.trim();
-    const exists = await User.exists({ name: normalizedName });
-    if (exists) {
-      return res.status(409).json({ message: "User already registered." });
-    }
-
-    const passwordHash = await bcrypt.hash(password, 12);
-    const newUser = await User.create({
-      name: normalizedName,
-      passwordHash,
-      relation: normalizedRelation,
-    });
-
-    const payload = await startUserSession(req, newUser);
-    return res.status(201).json(payload);
-  } catch (err) {
-    console.error("Registration error:", err);
-    return res.status(500).json({ message: "Internal Server Error" });
-  }
-});
-
 router.post("/auth/login", async (req, res) => {
   const { name, email, password } = req.body;
   const identifier = name?.trim() || email?.trim();
@@ -102,6 +59,9 @@ router.post("/auth/login", async (req, res) => {
     const passwordMatch = await bcrypt.compare(password, user.passwordHash);
     if (!passwordMatch) {
       return res.status(401).json({ message: "Invalid credentials." });
+    }
+    if (user.isActive === false) {
+      return res.status(403).json({ message: "This account has been deactivated." });
     }
 
     const payload = await startUserSession(req, user);
@@ -134,13 +94,95 @@ router.post("/auth/logout", (req, res) => {
 
 router.use(ensureAuthenticated);
 
-// POST /api/expenses
+// GET /api/auth/me -> current user, straight from the database
+router.get("/auth/me", (req, res) => res.json(buildUserResponse(req.user)));
+
+// Validates and whitelists expense fields coming from the client.
+// Returns { error } or { value }. Category/subcategory/mode must exist in the
+// saved config (once a config has been defined).
+const validateExpense = async (body = {}) => {
+  const { category, subcategory, mode, amount, date, comments } = body;
+  const text = (v) => (typeof v === "string" ? v.trim() : "");
+
+  if (!text(category) || !text(subcategory) || !text(mode)) {
+    return { error: "Category, subcategory and mode are required." };
+  }
+  const amountNum = Number(amount);
+  if (amount === "" || amount == null || !Number.isFinite(amountNum) || amountNum <= 0) {
+    return { error: "Amount must be a number greater than 0." };
+  }
+  const parsedDate = new Date(date);
+  if (!date || Number.isNaN(parsedDate.getTime())) {
+    return { error: "A valid date is required." };
+  }
+
+  const config = await Config.findOne();
+  if (config?.categories?.length) {
+    if (!config.categories.includes(text(category))) {
+      return { error: `Unknown category: ${text(category)}` };
+    }
+    const subs = config.subcategories?.[text(category)];
+    if (Array.isArray(subs) && !subs.includes(text(subcategory))) {
+      return { error: `Unknown subcategory for ${text(category)}: ${text(subcategory)}` };
+    }
+  }
+  if (config?.modes?.length && !config.modes.includes(text(mode))) {
+    return { error: `Unknown payment mode: ${text(mode)}` };
+  }
+
+  return {
+    value: {
+      category: text(category),
+      subcategory: text(subcategory),
+      mode: text(mode),
+      amount: amountNum,
+      date: parsedDate,
+      comments: typeof comments === "string" ? comments.trim() : "",
+    },
+  };
+};
+
+const canModify = (user, expense) =>
+  user.isAdmin || (expense.createdBy && expense.createdBy.equals(user._id));
+
+// POST /api/addExpenses  (any logged-in user; the author is recorded server-side)
 router.post("/addExpenses", async (req, res) => {
   try {
-    const doc = await Expense.create(req.body);
+    const { value, error } = await validateExpense(req.body);
+    if (error) return res.status(400).json({ message: error });
+
+    const doc = await Expense.create({
+      ...value,
+      createdBy: req.user._id,
+      createdByName: req.user.name,
+    });
     return res.status(201).json(doc);
   } catch (err) {
     console.error("Expense create error:", err);
+    return res.status(500).json({ message: "Internal Server Error" });
+  }
+});
+
+// PUT /api/expenses/:id  (author or admin)
+router.put("/expenses/:id", async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ message: "Invalid expense id." });
+    }
+    const expense = await Expense.findById(req.params.id);
+    if (!expense) return res.status(404).json({ message: "Expense not found" });
+    if (!canModify(req.user, expense)) {
+      return res.status(403).json({ message: "You can only edit your own expenses." });
+    }
+
+    const { value, error } = await validateExpense(req.body);
+    if (error) return res.status(400).json({ message: error });
+
+    expense.set(value); // createdBy / createdByName are never changed here
+    await expense.save();
+    return res.json(expense);
+  } catch (err) {
+    console.error("Expense update error:", err);
     return res.status(500).json({ message: "Internal Server Error" });
   }
 });
@@ -212,12 +254,25 @@ router.get("/config", async (_req, res) => {
   }
 });
 
-router.put("/config", async (req, res) => {
-  const payload = req.body; // ExpenseConfig sent by React
+router.put("/config", requireAdmin, async (req, res) => {
+  const { categories, subcategories, modes } = req.body ?? {};
+  const isStringArray = (v) => Array.isArray(v) && v.every((x) => typeof x === "string" && x.trim());
+  const subsOk =
+    subcategories &&
+    typeof subcategories === "object" &&
+    !Array.isArray(subcategories) &&
+    Object.values(subcategories).every(isStringArray);
+
+  if (!isStringArray(categories) || !isStringArray(modes) || !subsOk) {
+    return res.status(400).json({
+      message: "categories, modes and subcategories must be non-empty strings (subcategories: { category: string[] }).",
+    });
+  }
+
   try {
     const updatedConfig = await Config.findOneAndUpdate(
       {},
-      { ...payload, updatedBy: "api" }, // merge / override fields
+      { categories, subcategories, modes, updatedBy: req.user.name },
       { new: true, upsert: true, runValidators: true }
     );
     return res.status(200).json(updatedConfig);
@@ -229,12 +284,7 @@ router.put("/config", async (req, res) => {
 
 router.get("/expenses", async (_req, res) => {
   try {
-    let expenses = await Expense.find();
-    if (!expenses) {
-      expenses = await Config.create({});
-      console.log("Created default expenses document");
-    }
-
+    const expenses = await Expense.find().sort({ date: -1, createdAt: -1 });
     return res.status(200).json(expenses);
   } catch (err) {
     console.error("Expenses fetch error:", err);
@@ -242,16 +292,22 @@ router.get("/expenses", async (_req, res) => {
   }
 });
 
-// DELETE /api/expenses/:id
+// DELETE /api/expenses/:id  (author or admin)
 router.delete("/expenses/:id", async (req, res) => {
   try {
     const { id } = req.params;
-    const deleted = await Expense.findByIdAndDelete(id);
-
-    if (!deleted) {
+    if (!mongoose.isValidObjectId(id)) {
+      return res.status(400).json({ message: "Invalid expense id." });
+    }
+    const expense = await Expense.findById(id);
+    if (!expense) {
       return res.status(404).json({ message: "Expense not found" });
     }
+    if (!canModify(req.user, expense)) {
+      return res.status(403).json({ message: "You can only delete your own expenses." });
+    }
 
+    await expense.deleteOne();
     return res.status(200).json({ message: "Expense deleted successfully" });
   } catch (err) {
     console.error("Expense delete error:", err);
