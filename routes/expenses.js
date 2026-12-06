@@ -100,7 +100,7 @@ router.get("/auth/me", (req, res) => res.json(buildUserResponse(req.user)));
 // Validates and whitelists expense fields coming from the client.
 // Returns { error } or { value }. Category/subcategory/mode must exist in the
 // saved config (once a config has been defined).
-const validateExpense = async (body = {}) => {
+const validateExpense = async (body = {}, existing = null) => {
   const { category, subcategory, mode, amount, date, comments } = body;
   const text = (v) => (typeof v === "string" ? v.trim() : "");
 
@@ -116,17 +116,24 @@ const validateExpense = async (body = {}) => {
     return { error: "A valid date is required." };
   }
 
+  // When editing, a value the expense already had is accepted even if an admin has since
+  // removed it from the config, so old records can still be corrected (e.g. a comment).
+  const unchangedCategory = existing && existing.category === text(category);
+  const unchangedSubcategory =
+    unchangedCategory && existing.subcategory === text(subcategory);
+  const unchangedMode = existing && existing.mode === text(mode);
+
   const config = await Config.findOne();
   if (config?.categories?.length) {
-    if (!config.categories.includes(text(category))) {
+    if (!unchangedCategory && !config.categories.includes(text(category))) {
       return { error: `Unknown category: ${text(category)}` };
     }
     const subs = config.subcategories?.[text(category)];
-    if (Array.isArray(subs) && !subs.includes(text(subcategory))) {
+    if (!unchangedSubcategory && Array.isArray(subs) && !subs.includes(text(subcategory))) {
       return { error: `Unknown subcategory for ${text(category)}: ${text(subcategory)}` };
     }
   }
-  if (config?.modes?.length && !config.modes.includes(text(mode))) {
+  if (!unchangedMode && config?.modes?.length && !config.modes.includes(text(mode))) {
     return { error: `Unknown payment mode: ${text(mode)}` };
   }
 
@@ -175,7 +182,7 @@ router.put("/expenses/:id", async (req, res) => {
       return res.status(403).json({ message: "You can only edit your own expenses." });
     }
 
-    const { value, error } = await validateExpense(req.body);
+    const { value, error } = await validateExpense(req.body, expense);
     if (error) return res.status(400).json({ message: error });
 
     expense.set(value); // createdBy / createdByName are never changed here
