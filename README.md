@@ -17,6 +17,9 @@
 
 Also: `PUT /api/expenses/:id` (author or admin), `GET /api/auth/me`.
 
+Profile (own account): `PUT /api/auth/avatar` `{ avatar: "data:image/jpeg;base64,…" }` (JPEG/PNG/WebP, ≤ ~60 KB), `DELETE /api/auth/avatar`, `POST /api/auth/change-password` `{ currentPassword, newPassword }`.
+`GET /api/users` returns `{ id, name, avatar }` for everyone (used to show who added an expense).
+
 ## One-off scripts (production rollout)
 Back up the database first (Atlas snapshot or `mongodump`). Scripts read `MONGODB_URI` from `.env`.
 

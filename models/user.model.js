@@ -8,7 +8,9 @@ const userSchema = new mongoose.Schema(
       isAdmin:      { type: Boolean, default: false },
       // Deactivated users cannot log in; their expenses stay attributed to them.
       // Documents created before this field existed are treated as active.
-      isActive:     { type: Boolean, default: true }
+      isActive:     { type: Boolean, default: true },
+      // Small profile picture stored as a data URL (resized to ~192px by the frontend).
+      avatar:       { type: String }
     },
     { timestamps: true }
   );
