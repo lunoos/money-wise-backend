@@ -31,3 +31,18 @@ node scripts/migrate-legacy-expenses.js Mahendar --apply # attribute old expense
 The migration only touches expenses without `createdBy`, is safe to re-run, and does not change `updatedAt`.
 
 > Do not run `seed.js` against a real database: it deletes all expenses and config.
+
+
+## Daily reminder (web push)
+
+Each member can turn on reminders from the Profile page. A daily scheduled job (`vercel.json` -> `crons`, `30 15 * * *` UTC = 9:00 pm IST; Vercel Hobby fires it anywhere within that hour) calls `GET /api/cron/reminders`, which pushes "did you add today's expenses?" to every device of every active user.
+
+Environment variables (backend project on Vercel):
+
+| Variable | Purpose |
+| --- | --- |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Generate once with `npx web-push generate-vapid-keys` |
+| `VAPID_SUBJECT` | `mailto:you@example.com` |
+| `CRON_SECRET` | Any long random string; Vercel sends it as `Authorization: Bearer ...` and the endpoint rejects anything else |
+
+Endpoints (logged in): `GET /api/push/public-key`, `POST /api/push/subscribe`, `POST /api/push/unsubscribe`, `POST /api/push/test`.

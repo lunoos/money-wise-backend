@@ -6,6 +6,8 @@ import session from "express-session";
 import MongoStore from "connect-mongo";
 import expenseRoutes from "./routes/expenses.js";
 import adminRoutes from "./routes/admin.js";
+import pushRoutes from "./routes/push.js";
+import cronRoutes from "./routes/cron.js";
 
 dotenv.config();
 
@@ -49,6 +51,8 @@ app.use(
 );
 
 app.use("/api/admin", adminRoutes);
+app.use("/api/push", pushRoutes);
+app.use("/api/cron", cronRoutes);
 app.use("/api", expenseRoutes);
 
 app.listen(process.env.PORT, () =>
