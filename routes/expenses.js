@@ -97,6 +97,55 @@ router.use(ensureAuthenticated);
 // GET /api/auth/me -> current user, straight from the database
 router.get("/auth/me", (req, res) => res.json(buildUserResponse(req.user)));
 
+// --- Profile: avatar + password (any logged-in user, own account only) ---------------
+const MAX_AVATAR_LENGTH = 80_000; // characters of the data URL (~60 KB); the frontend sends ~10 KB
+const AVATAR_PATTERN = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
+
+// PUT /api/auth/avatar  { avatar: "data:image/jpeg;base64,..." }
+router.put("/auth/avatar", async (req, res) => {
+  const { avatar } = req.body ?? {};
+  if (typeof avatar !== "string" || !AVATAR_PATTERN.test(avatar)) {
+    return res.status(400).json({ message: "Avatar must be a JPEG, PNG or WebP image." });
+  }
+  if (avatar.length > MAX_AVATAR_LENGTH) {
+    return res.status(400).json({ message: "Image is too large. Please choose a smaller one." });
+  }
+  req.user.avatar = avatar;
+  await req.user.save();
+  return res.json(buildUserResponse(req.user));
+});
+
+// DELETE /api/auth/avatar
+router.delete("/auth/avatar", async (req, res) => {
+  req.user.avatar = undefined;
+  await req.user.save();
+  return res.json(buildUserResponse(req.user));
+});
+
+// POST /api/auth/change-password  { currentPassword, newPassword }
+router.post("/auth/change-password", async (req, res) => {
+  const { currentPassword, newPassword } = req.body ?? {};
+  if (typeof currentPassword !== "string" || typeof newPassword !== "string") {
+    return res.status(400).json({ message: "Current and new password are required." });
+  }
+  if (newPassword.length < 8) {
+    return res.status(400).json({ message: "New password must be at least 8 characters." });
+  }
+  if (!(await bcrypt.compare(currentPassword, req.user.passwordHash))) {
+    return res.status(400).json({ message: "Current password is incorrect." });
+  }
+  req.user.passwordHash = await bcrypt.hash(newPassword, 12);
+  await req.user.save();
+  return res.json({ message: "Password updated." });
+});
+
+// GET /api/users -> minimal directory (id, name, avatar) so every screen can show who added
+// an expense. Includes deactivated users so old expenses keep their picture. No other fields.
+router.get("/users", async (_req, res) => {
+  const users = await User.find().select("name avatar");
+  return res.json(users.map((u) => ({ id: u._id, name: u.name, avatar: u.avatar || null })));
+});
+
 // Validates and whitelists expense fields coming from the client.
 // Returns { error } or { value }. Category/subcategory/mode must exist in the
 // saved config (once a config has been defined).

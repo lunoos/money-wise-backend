@@ -38,4 +38,5 @@ export const buildUserResponse = (user) => ({
   relation: user.relation,
   isAdmin: Boolean(user.isAdmin),
   isActive: user.isActive !== false,
+  avatar: user.avatar || null,
 });
